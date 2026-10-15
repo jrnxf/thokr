@@ -15,13 +15,16 @@ use ratatui::{
     crossterm::{
         cursor::{SetCursorStyle, Show},
         event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+        execute, queue,
+        terminal::{
+            BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
+            LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+        },
         tty::IsTty,
     },
 };
 use std::{
-    io::{self, stdin},
+    io::{self, Write, stdin},
     mem,
     ops::ControlFlow,
     panic, thread,
@@ -238,9 +241,26 @@ fn run_in_terminal(app: &mut App) -> io::Result<()> {
     run(&mut terminal, app)
 }
 
+/// Draws one frame wrapped in synchronized output (DEC mode 2026), so the
+/// terminal presents it atomically. Without it the cursor visits every changed
+/// cell mid-flush, and cursor-animating shaders see those jumps. Terminals
+/// without mode 2026 ignore the sequences.
+fn draw_synced<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    app: &mut App,
+) -> io::Result<()> {
+    queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+    let drawn = terminal.draw(|frame| app.draw(frame)).map(|_| ());
+    // always close the update, even if the draw failed
+    let ended = queue!(terminal.backend_mut(), EndSynchronizedUpdate)
+        .and_then(|()| terminal.backend_mut().flush());
+    drawn?;
+    ended
+}
+
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
-        terminal.draw(|frame| app.draw(frame))?;
+        draw_synced(terminal, app)?;
 
         match next_input(app.thok.next_tick(Instant::now()))? {
             Input::Key(key) => {
@@ -282,7 +302,8 @@ fn next_input(tick_at: Option<Instant>) -> io::Result<Input> {
 mod tests {
     use super::*;
     use crate::thok::END_LOCKOUT;
-    use std::time::Duration;
+    use ratatui::{TerminalOptions, Viewport, layout::Rect};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     /// An app on a finished test that ended `ended_ago` ago.
     fn finished_app(ended_ago: Duration) -> App {
@@ -347,5 +368,44 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('a'));
         assert!(press(&mut app, KeyCode::Left).is_continue());
         assert!(app.thok.input.is_empty(), "left restarted the running test");
+    }
+
+    /// A writer whose bytes the test can still read after the backend owns it.
+    #[derive(Clone, Default)]
+    struct Capture(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn every_frame_is_wrapped_in_synchronized_output() {
+        let capture = Capture::default();
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(capture.clone()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 40, 10)),
+            },
+        )
+        .unwrap();
+        let mut app = App::new(Cli::parse_from(["thokr", "-p", "hello world"]));
+
+        for key in ['h', 'e', 'x'] {
+            capture.0.borrow_mut().clear();
+            app.thok.write(key, Instant::now());
+            draw_synced(&mut terminal, &mut app).unwrap();
+
+            let out = String::from_utf8_lossy(&capture.0.borrow()).into_owned();
+            assert!(out.starts_with("\x1b[?2026h"), "frame {key:?}: {out:?}");
+            assert!(out.ends_with("\x1b[?2026l"), "frame {key:?}: {out:?}");
+            assert_eq!(out.matches("\x1b[?2026h").count(), 1);
+        }
     }
 }
