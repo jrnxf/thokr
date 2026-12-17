@@ -6,6 +6,10 @@ updates:
       - /web/engine
     schedule:
       interval: weekly
+    # wait a week before a version update, so a bad release is caught and
+    # pulled before it reaches us; security updates are not delayed
+    cooldown:
+      default-days: 7
     groups:
       cargo-minor-patch:
         update-types:
@@ -15,6 +19,10 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    # wait a week before a version update, so a bad release is caught and
+    # pulled before it reaches us; security updates are not delayed
+    cooldown:
+      default-days: 7
     groups:
       npm-minor-patch:
         update-types:
@@ -24,6 +32,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # wait a week before a version update, so a bad release is caught and
+    # pulled before it reaches us; security updates are not delayed
+    cooldown:
+      default-days: 7
     groups:
       github-actions-minor-patch:
         update-types:
