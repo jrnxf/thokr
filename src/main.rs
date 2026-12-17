@@ -202,6 +202,9 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        // close a synchronized update a panic or failed write left open,
+        // or the terminal keeps holding output after thokr exits
+        EndSynchronizedUpdate,
         SetCursorStyle::DefaultUserShape,
         LeaveAlternateScreen,
         Show
@@ -303,7 +306,11 @@ mod tests {
     use super::*;
     use crate::thok::END_LOCKOUT;
     use ratatui::{TerminalOptions, Viewport, layout::Rect};
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
 
     /// An app on a finished test that ended `ended_ago` ago.
     fn finished_app(ended_ago: Duration) -> App {
@@ -371,16 +378,22 @@ mod tests {
     }
 
     /// A writer whose bytes the test can still read after the backend owns it.
+    /// It also records how many bytes the last flush covered, because real
+    /// stdout buffers the escape codes until a flush.
     #[derive(Clone, Default)]
-    struct Capture(Rc<RefCell<Vec<u8>>>);
+    struct Capture {
+        bytes: Rc<RefCell<Vec<u8>>>,
+        flushed: Rc<Cell<usize>>,
+    }
 
     impl Write for Capture {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.borrow_mut().extend_from_slice(buf);
+            self.bytes.borrow_mut().extend_from_slice(buf);
             Ok(buf.len())
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            self.flushed.set(self.bytes.borrow().len());
             Ok(())
         }
     }
@@ -398,14 +411,22 @@ mod tests {
         let mut app = App::new(Cli::parse_from(["thokr", "-p", "hello world"]));
 
         for key in ['h', 'e', 'x'] {
-            capture.0.borrow_mut().clear();
+            capture.bytes.borrow_mut().clear();
+            capture.flushed.set(0);
             app.thok.write(key, Instant::now());
             draw_synced(&mut terminal, &mut app).unwrap();
 
-            let out = String::from_utf8_lossy(&capture.0.borrow()).into_owned();
+            let bytes = capture.bytes.borrow();
+            let out = String::from_utf8_lossy(&bytes).into_owned();
             assert!(out.starts_with("\x1b[?2026h"), "frame {key:?}: {out:?}");
             assert!(out.ends_with("\x1b[?2026l"), "frame {key:?}: {out:?}");
             assert_eq!(out.matches("\x1b[?2026h").count(), 1);
+            assert_eq!(out.matches("\x1b[?2026l").count(), 1);
+            assert_eq!(
+                capture.flushed.get(),
+                bytes.len(),
+                "frame {key:?} left bytes unflushed"
+            );
         }
     }
 }
