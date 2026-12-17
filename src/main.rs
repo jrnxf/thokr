@@ -15,13 +15,16 @@ use ratatui::{
     crossterm::{
         cursor::{SetCursorStyle, Show},
         event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-        execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+        execute, queue,
+        terminal::{
+            BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
+            LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+        },
         tty::IsTty,
     },
 };
 use std::{
-    io::{self, stdin},
+    io::{self, Write, stdin},
     mem,
     ops::ControlFlow,
     panic, thread,
@@ -199,6 +202,9 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        // close a synchronized update a panic or failed write left open,
+        // or the terminal keeps holding output after thokr exits
+        EndSynchronizedUpdate,
         SetCursorStyle::DefaultUserShape,
         LeaveAlternateScreen,
         Show
@@ -238,9 +244,26 @@ fn run_in_terminal(app: &mut App) -> io::Result<()> {
     run(&mut terminal, app)
 }
 
+/// Draws one frame wrapped in synchronized output (DEC mode 2026), so the
+/// terminal presents it atomically. Without it the cursor visits every changed
+/// cell mid-flush, and cursor-animating shaders see those jumps. Terminals
+/// without mode 2026 ignore the sequences.
+fn draw_synced<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    app: &mut App,
+) -> io::Result<()> {
+    queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+    let drawn = terminal.draw(|frame| app.draw(frame)).map(|_| ());
+    // always close the update, even if the draw failed
+    let ended = queue!(terminal.backend_mut(), EndSynchronizedUpdate)
+        .and_then(|()| terminal.backend_mut().flush());
+    drawn?;
+    ended
+}
+
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
-        terminal.draw(|frame| app.draw(frame))?;
+        draw_synced(terminal, app)?;
 
         match next_input(app.thok.next_tick(Instant::now()))? {
             Input::Key(key) => {
@@ -282,7 +305,12 @@ fn next_input(tick_at: Option<Instant>) -> io::Result<Input> {
 mod tests {
     use super::*;
     use crate::thok::END_LOCKOUT;
-    use std::time::Duration;
+    use ratatui::{TerminalOptions, Viewport, layout::Rect};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
 
     /// An app on a finished test that ended `ended_ago` ago.
     fn finished_app(ended_ago: Duration) -> App {
@@ -347,5 +375,58 @@ mod tests {
         let _ = press(&mut app, KeyCode::Char('a'));
         assert!(press(&mut app, KeyCode::Left).is_continue());
         assert!(app.thok.input.is_empty(), "left restarted the running test");
+    }
+
+    /// A writer whose bytes the test can still read after the backend owns it.
+    /// It also records how many bytes the last flush covered, because real
+    /// stdout buffers the escape codes until a flush.
+    #[derive(Clone, Default)]
+    struct Capture {
+        bytes: Rc<RefCell<Vec<u8>>>,
+        flushed: Rc<Cell<usize>>,
+    }
+
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed.set(self.bytes.borrow().len());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn every_frame_is_wrapped_in_synchronized_output() {
+        let capture = Capture::default();
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(capture.clone()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 40, 10)),
+            },
+        )
+        .unwrap();
+        let mut app = App::new(Cli::parse_from(["thokr", "-p", "hello world"]));
+
+        for key in ['h', 'e', 'x'] {
+            capture.bytes.borrow_mut().clear();
+            capture.flushed.set(0);
+            app.thok.write(key, Instant::now());
+            draw_synced(&mut terminal, &mut app).unwrap();
+
+            let bytes = capture.bytes.borrow();
+            let out = String::from_utf8_lossy(&bytes).into_owned();
+            assert!(out.starts_with("\x1b[?2026h"), "frame {key:?}: {out:?}");
+            assert!(out.ends_with("\x1b[?2026l"), "frame {key:?}: {out:?}");
+            assert_eq!(out.matches("\x1b[?2026h").count(), 1);
+            assert_eq!(out.matches("\x1b[?2026l").count(), 1);
+            assert_eq!(
+                capture.flushed.get(),
+                bytes.len(),
+                "frame {key:?} left bytes unflushed"
+            );
+        }
     }
 }
