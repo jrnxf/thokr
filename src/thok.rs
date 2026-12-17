@@ -1,7 +1,7 @@
 use crate::layout;
 use crate::ui::MAX_VISIBLE_LINES;
 use crate::util::std_dev;
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom;
 use std::time::{Duration, Instant};
 
 /// How often the countdown and the pace caret move while a test is running.
@@ -139,7 +139,7 @@ impl Thok {
         }
 
         while self.lines_short() {
-            let rng = &mut rand::thread_rng();
+            let rng = &mut rand::rng();
             let mut appended = String::new();
             for _ in 0..REFILL_WORD_COUNT {
                 if let Some(word) = self.refill_words.choose(rng) {
