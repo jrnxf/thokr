@@ -1,6 +1,6 @@
-use cgisf_lib::cgisf;
+use cgisf_lib::{SentenceConfigBuilder, Structure, gen_sentence};
 use clap::ValueEnum;
-use rand::{Rng, seq::SliceRandom};
+use rand::{RngExt, seq::IndexedRandom};
 
 // A word list is compiled into the binary as text, one word per line.
 #[derive(Debug, Copy, Clone, ValueEnum)]
@@ -23,10 +23,7 @@ impl Language {
     /// shorter than `count` gives every word it has.
     pub fn random_words(self, count: usize) -> String {
         let words: Vec<&str> = self.words().lines().collect();
-        let picked: Vec<&str> = words
-            .choose_multiple(&mut rand::thread_rng(), count)
-            .copied()
-            .collect();
+        let picked: Vec<&str> = words.sample(&mut rand::rng(), count).copied().collect();
         picked.join(" ")
     }
 
@@ -38,17 +35,25 @@ impl Language {
 
 /// `count` random sentences joined by spaces, and how many words they hold.
 pub fn random_sentences(count: usize) -> (String, usize) {
-    let mut rng = rand::thread_rng();
+    const STRUCTURES: [Structure; 4] = [
+        Structure::AdjectivesNounVerbAdverbs,
+        Structure::AdjectivesNounAdverbsVerb,
+        Structure::AdjectivesNounVerbAdverbsAdjectivesNoun,
+        Structure::AdjectivesNounVerbAdverbsNounAdjectives,
+    ];
+    let mut rng = rand::rng();
     let mut text = String::new();
     for _ in 0..count {
-        text.push_str(&cgisf(
-            rng.gen_range(1..3),
-            rng.gen_range(1..3),
-            rng.gen_range(1..5),
-            rng.gen_bool(0.5),
-            rng.gen_range(1..3),
-            rng.gen_bool(0.5),
-        ));
+        let config = SentenceConfigBuilder::new()
+            .adjectives(rng.random_range(1..3))
+            .adverbs(rng.random_range(1..3))
+            .structure(STRUCTURES[rng.random_range(0..STRUCTURES.len())])
+            .plural(rng.random_bool(0.5))
+            .on_adjectives(rng.random_range(1..3))
+            .on_plural(rng.random_bool(0.5))
+            .build();
+        text.push_str(&gen_sentence(config));
+        text.push(' ');
     }
     // every sentence ends with a space, so the spaces count the words
     let word_count = text.matches(' ').count();
