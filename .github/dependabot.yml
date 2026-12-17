@@ -1,43 +1,34 @@
 version: 2
+
+# One weekly pull request for every version update, across cargo, npm and
+# GitHub Actions. A major bump that breaks the build is fixed on that same
+# pull request. Security updates are not part of the group: they still open
+# their own pull requests as soon as an alert appears.
+multi-ecosystem-groups:
+  dependencies:
+    schedule:
+      interval: weekly
+
+# Each entry waits a week before a version update, so a bad release is caught
+# and pulled before it reaches us. Cooldown does not delay security updates.
 updates:
   - package-ecosystem: cargo
     directories:
       - /
       - /web/engine
-    schedule:
-      interval: weekly
-    # wait a week before a version update, so a bad release is caught and
-    # pulled before it reaches us; security updates are not delayed
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown:
       default-days: 7
-    groups:
-      cargo-minor-patch:
-        update-types:
-          - minor
-          - patch
   - package-ecosystem: npm
     directory: /web
-    schedule:
-      interval: weekly
-    # wait a week before a version update, so a bad release is caught and
-    # pulled before it reaches us; security updates are not delayed
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown:
       default-days: 7
-    groups:
-      npm-minor-patch:
-        update-types:
-          - minor
-          - patch
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-    # wait a week before a version update, so a bad release is caught and
-    # pulled before it reaches us; security updates are not delayed
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     cooldown:
       default-days: 7
-    groups:
-      github-actions-minor-patch:
-        update-types:
-          - minor
-          - patch
