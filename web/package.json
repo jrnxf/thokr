@@ -12,13 +12,13 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "playwright": "1.66.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.3",
-    "wrangler": "^4.175.0"
+    "playwright": "1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "wrangler": "^4.176.0"
   },
   "dependencies": {
     "react": "^19.3.1",
